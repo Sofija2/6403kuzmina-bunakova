@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package seating;
+
+// Запрос: достаточно одного идентификатора сеанса.
+// Все данные о местах сервис читает из БД самостоятельно.
+message StatsRequest {
+  int32 event_id = 1;
+}
+
+message StatsResponse {
+  int32 total_seats = 1;
+  int32 free_seats = 2;
+  int32 busy_seats = 3;
+  double occupancy_percent = 4;
+  repeated int32 free_seat_ids = 5;
+}
+
+service SeatAdvisor {
+  rpc GetHallStats (StatsRequest) returns (StatsResponse);
+}

@@ -1,0 +1,101 @@
+name: tsp-lr5
+
+x-python: &python
+  image: tsp-lr5-app:local
+  pull_policy: never
+
+x-db: &db
+  DATABASE_URL: postgresql+psycopg2://theater:${DB_PASSWORD:-theater_demo}@postgres:5432/theater_db
+
+x-mq: &mq
+  RABBITMQ_URL: amqp://theater:${MQ_PASSWORD:-rabbit_demo}@rabbitmq:5672/
+  RABBITMQ_QUEUE: notifications
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: theater_db
+      POSTGRES_USER: theater
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-theater_demo}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "localhost", "-U", "theater", "-d", "theater_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: theater
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD:-rabbit_demo}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/5672"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+
+  grpc:
+    <<: *python
+    command: ["sh", "-c", "python seed.py && exec python seat_server.py"]
+    environment: *db
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import grpc; grpc.channel_ready_future(grpc.insecure_channel('localhost:50051')).result(timeout=3)"]
+      interval: 5s
+      timeout: 6s
+      retries: 20
+
+  notifications:
+    <<: *python
+    command: ["python", "notification_service.py"]
+    environment: *mq
+    ports:
+      - "127.0.0.1:${WS_PORT:-8001}:8001"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  api:
+    <<: *python
+    build: .
+    environment:
+      <<: [*db, *mq]
+      SEAT_ADVISOR_ADDR: grpc:50051
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      grpc:
+        condition: service_healthy
+      notifications:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/theaters')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  client:
+    <<: *python
+    command: ["python", "notification_client.py"]
+    environment:
+      NOTIFICATION_WS_URL: ws://notifications:8001/ws/notifications
+    depends_on:
+      notifications:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  rabbitdata:
